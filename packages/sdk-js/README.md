@@ -263,3 +263,29 @@ await store.indexItem(item.id, item.ownerId);
 
 For public creates, `ownerId` is intentionally absent from the request type.
 Servers must bind ownership from the authenticated request context.
+
+## Transport and privacy safeguards
+
+API endpoints require HTTPS; HTTP is supported only for `localhost`, `127.0.0.1`,
+and `[::1]` development. Base URLs cannot contain embedded credentials, queries,
+or fragments. Requests reject redirects, omit ambient cookies and referrers,
+and disable HTTP caching. Configure the final service URL directly.
+
+Response timeouts cover headers and body download per attempt. Decoded response
+bodies, including errors and upload responses, are limited to 10 MiB by default;
+set `maxResponseBytes` to a positive integer if your service requires more.
+Retries have separate attempt budgets.
+
+Media uploads use HTTPS (or the API's same loopback origin for development).
+For tighter control, configure `allowedUploadOrigins` with exact storage origins,
+for example `["https://uploads.example.com"]`. Signed URL query parameters are
+preserved; the API bearer credential is never attached to media PUT requests.
+Without an allowlist, storage origins returned by the API are trusted. These
+checks are not a DNS-aware SSRF firewall; server deployments should also restrict
+outbound network access. Custom fetch implementations must honor RequestInit.
+
+The local store is an in-memory development adapter with explicit owner IDs,
+not an authentication or encryption boundary. Privacy redactions exclude fields
+from derived evidence, including copied metadata; they do not erase the original
+item. Overwriting an item invalidates its old evidence until it is re-indexed.
+Raw `OrbitApiError.body` can contain private service data; avoid logging it.

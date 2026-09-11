@@ -16,6 +16,7 @@ import type {
   UpdateOrbitItemRequest,
 } from "./types.js";
 import { createOrbitBookmarksApi, type OrbitBookmarksApi } from "./bookmarks.js";
+import { bufferResponse, validateTransportUrl } from "./transport.js";
 import {
   OrbitAbortError,
   OrbitApiError,
@@ -61,6 +62,10 @@ export interface OrbitClientConfig {
   fetch?: typeof fetch;
   requestTimeoutMs?: number;
   uploadTimeoutMs?: number;
+  /** Maximum decoded response bytes per attempt, including errors. Defaults to 10 MiB. */
+  maxResponseBytes?: number;
+  /** Optional exact HTTPS origins allowed to receive media (for example an R2 bucket origin). */
+  allowedUploadOrigins?: string[];
   /**
    * Automatic retry with exponential backoff for idempotent requests
    * (GET/PUT/DELETE or any request carrying an idempotency-key header) that
@@ -79,6 +84,7 @@ export class OrbitClient {
   private readonly apiKey?: OrbitClientConfig["apiKey"];
   private readonly fetchImpl: typeof fetch;
   private readonly requestTimeoutMs: number;
+  private readonly maxResponseBytes: number;
   private readonly retry: Required<OrbitRetryConfig> | false;
   private readonly clientVersion?: string;
   private readonly clientPlatform?: string;
@@ -89,12 +95,25 @@ export class OrbitClient {
     this.apiKey = config.apiKey;
     this.fetchImpl = (config.fetch ?? globalThis.fetch).bind(globalThis);
     this.requestTimeoutMs = config.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    this.maxResponseBytes = config.maxResponseBytes ?? 10 * 1024 * 1024;
+    if (!Number.isSafeInteger(this.maxResponseBytes) || this.maxResponseBytes <= 0) {
+      throw new RangeError("maxResponseBytes must be a positive safe integer.");
+    }
     this.retry = config.retry === false ? false : { ...DEFAULT_RETRY, ...config.retry };
     this.clientVersion = config.client?.version;
     this.clientPlatform = config.client?.platform;
     this.bookmarks = createOrbitBookmarksApi({
       request: <T>(path: string, init: RequestInit) => this.request<T>(path, init),
-      fetch: (input, init, timeoutMs) => this.fetchWithTimeout(input, init, timeoutMs),
+      fetch: (input, init, timeoutMs) => {
+        const target = validateTransportUrl(String(input));
+        if (target.protocol !== "https:" && target.origin !== new URL(this.baseUrl).origin) {
+          throw new Error("Orbit media uploads require HTTPS outside the API's loopback origin.");
+        }
+        if (config.allowedUploadOrigins && !config.allowedUploadOrigins.includes(target.origin)) {
+          throw new Error("Orbit media upload origin is not allowed.");
+        }
+        return this.fetchWithTimeout(input, init, timeoutMs);
+      },
       uploadTimeoutMs: config.uploadTimeoutMs ?? DEFAULT_UPLOAD_TIMEOUT_MS,
     });
   }
@@ -289,6 +308,7 @@ export class OrbitClient {
     init: RequestInit,
     timeoutMs: number,
   ): Promise<Response> {
+    validateTransportUrl(String(input));
     const callerSignal = init.signal ?? undefined;
     if (callerSignal?.aborted) throw new OrbitAbortError();
 
@@ -296,7 +316,15 @@ export class OrbitClient {
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
     const detachCallerAbort = forwardAbort(callerSignal, controller);
     try {
-      return await this.fetchImpl(input, { ...init, signal: controller.signal });
+      const response = await this.fetchImpl(input, {
+        ...init,
+        signal: controller.signal,
+        redirect: "error",
+        credentials: "omit",
+        cache: "no-store",
+        referrerPolicy: "no-referrer",
+      });
+      return await bufferResponse(response, this.maxResponseBytes, controller.signal);
     } catch (error) {
       if (callerSignal?.aborted) throw new OrbitAbortError();
       if (controller.signal.aborted) throw new OrbitTimeoutError();
@@ -350,7 +378,10 @@ export function normalizeOrbitBaseUrl(baseUrl: string, apiPath: string | false =
 }
 
 function normalizeBaseUrl(baseUrl: string, apiPath: string | false = "/orbit/v1"): string {
-  const cleanBaseUrl = baseUrl.replace(/\/+$/, "");
+  const parsed = validateTransportUrl(baseUrl);
+  if (parsed.search) throw new Error("Orbit base URLs must not contain a query string.");
+  if (apiPath && /[?#\\]/.test(apiPath)) throw new Error("Orbit apiPath must be a URL path.");
+  const cleanBaseUrl = parsed.href.replace(/\/+$/, "");
   if (!apiPath) return cleanBaseUrl;
 
   const cleanApiPath = `/${apiPath.replace(/^\/+|\/+$/g, "")}`;

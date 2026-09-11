@@ -32,7 +32,7 @@ export class OrbitApiError extends OrbitError {
   }
 }
 
-/** A request that exceeded its timeout budget, including retries. */
+/** A request attempt that exceeded its timeout budget, including the response body. */
 export class OrbitTimeoutError extends OrbitError {
   constructor(message = "Orbit request timed out. An idempotent operation can be retried safely.") {
     super(message);
@@ -58,11 +58,13 @@ export async function orbitApiErrorFromResponse(response: Response, fallback: st
   }
 
   const envelope = body as { error?: { code?: string; message?: string }; message?: string; code?: string } | undefined;
-  const code = envelope?.error?.code ?? envelope?.code;
-  const message =
+  const rawCode = envelope?.error?.code ?? envelope?.code;
+  const code = typeof rawCode === "string" ? truncate(rawCode, MAX_ERROR_BODY_CHARS) : undefined;
+  const rawMessage =
     envelope?.error?.message ??
     envelope?.message ??
     (text ? truncate(text, MAX_ERROR_BODY_CHARS) : undefined);
+  const message = typeof rawMessage === "string" ? truncate(rawMessage, MAX_ERROR_BODY_CHARS) : undefined;
 
   return new OrbitApiError(`${fallback}: ${response.status}${message ? ` ${message}` : ""}`, {
     status: response.status,

@@ -41,6 +41,7 @@ export class LocalOrbitStore implements OrbitStore {
     };
 
     this.bucket(this.items, item.ownerId).set(item.id, item);
+    this.deleteEvidenceForItem(item.id, item.ownerId);
     return item;
   }
 
@@ -85,6 +86,8 @@ export class LocalOrbitStore implements OrbitStore {
     const item = await this.getItem(itemId, ownerId);
     if (!item) throw new Error(`Item not found: ${itemId}`);
     const chunks = await buildEvidenceChunks(item);
+    // Replace the index rather than retaining chunks from older content.
+    this.deleteEvidenceForItem(itemId, ownerId);
     return this.putEvidenceChunks(chunks);
   }
 
@@ -272,10 +275,11 @@ export async function buildEvidenceChunks(
       kind: raw.kind,
       text: clean,
       sourceFields: raw.sourceFields,
-      category: typeof item.metadata?.category === "string" ? item.metadata.category : undefined,
-      tags: item.tags ?? [],
-      entities: item.entities,
-      resources: item.resources,
+      category: !isRedactedSource(["metadata.category"], item.privacy?.redaction) && typeof item.metadata?.category === "string"
+        ? item.metadata.category : undefined,
+      tags: isRedactedSource(["tags"], item.privacy?.redaction) ? [] : item.tags ?? [],
+      entities: isRedactedSource(["entities"], item.privacy?.redaction) ? undefined : item.entities,
+      resources: isRedactedSource(["resources"], item.privacy?.redaction) ? undefined : item.resources,
       createdAt: nowIso(),
       itemCreatedAt: item.createdAt,
     };
