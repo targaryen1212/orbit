@@ -1,11 +1,18 @@
 openapi: 3.1.0
 info:
   title: Orbit Saved Content API
-  version: 0.4.0
+  version: 0.5.0
   description: |
     API contract for saving and retrieving user-owned content.
 
     Errors use a JSON envelope: `{ "error": { "code": string, "message": string } }`.
+    The Orbb Worker (`https://api.orbb.app/v2`) answers with the flat form
+    `{ "error": string, "message": string }`; clients accept both.
+
+    AI consent: a service that sends saved content to AI services must honour
+    `GET /consent/ai` and refuse (403 `ai_permission_required`) or hold work
+    for a person who has declined or not answered. Plan allowance errors use
+    429 `product_limit_exceeded`.
 servers:
   - url: https://api.example.com/orbit/v1
 security:
@@ -110,6 +117,33 @@ paths:
               schema:
                 $ref: "#/components/schemas/SearchEvidenceResponse"
   /user-facts:
+    post:
+      operationId: createUserFact
+      summary: Record a fact the person is stating.
+      description: |
+        The service stamps `basis: "stated"`, the owner and the timestamps.
+        Clients must not send provenance (`basis`, `source`, `confidence`,
+        `status`). A repeated `idempotency-key` must replay the original
+        result, not create a second fact. Services that gate AI use on consent
+        answer 403 `ai_permission_required` when it is missing.
+      parameters:
+        - name: idempotency-key
+          in: header
+          required: false
+          schema: { type: string, minLength: 8, maxLength: 120 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateUserFactRequest"
+      responses:
+        "201":
+          description: The stored fact.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrbitUserFact"
     get:
       operationId: listUserFacts
       summary: List stored user facts and preferences.
@@ -127,7 +161,76 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ListUserFactsResponse"
+  /consent/ai:
+    get:
+      operationId: getAiConsent
+      summary: Read whether the person allows AI use of their content.
+      description: |
+        Read-only. Granting or withdrawing consent is done by the person in the
+        service's own settings, not by an Orbit client.
+      responses:
+        "200":
+          description: Current AI consent.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AiConsent"
   /user-facts/{factId}:
+    get:
+      operationId: getUserFact
+      summary: Get one stored user fact.
+      parameters:
+        - name: factId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The fact.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrbitUserFact"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: correctUserFact
+      summary: Correct the text of a fact the person stated or confirmed.
+      description: |
+        Only facts with basis `stated` or `confirmed` can be corrected. A
+        service must answer 409 when `expectedVersion` no longer matches, and
+        must replay a repeated `idempotency-key` instead of applying twice.
+        Facts derived from saves or inferred can only be deleted.
+      parameters:
+        - name: factId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: idempotency-key
+          in: header
+          required: false
+          schema: { type: string, minLength: 8, maxLength: 120 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CorrectUserFactRequest"
+      responses:
+        "200":
+          description: The corrected fact.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrbitUserFact"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: The fact changed since it was read, or its basis cannot be corrected.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
     delete:
       operationId: deleteUserFact
       summary: Delete a stored user fact or preference.
@@ -245,6 +348,39 @@ components:
           properties:
             code: { type: string }
             message: { type: string }
+    CreateUserFactRequest:
+      type: object
+      required: [content]
+      additionalProperties: false
+      properties:
+        content: { type: string, minLength: 1, maxLength: 1000 }
+        kind:
+          type: string
+          enum: [fact, preference, intent, recommendation, thought, event, relationship, reference]
+        expiresAt: { type: string, format: date-time }
+        supersedes: { type: string }
+        metadata:
+          type: object
+          additionalProperties: true
+    CorrectUserFactRequest:
+      type: object
+      required: [content]
+      additionalProperties: false
+      properties:
+        content: { type: string, minLength: 1, maxLength: 1000 }
+        expectedVersion: { type: string }
+    AiConsent:
+      type: object
+      required: [granted, allowed, required]
+      additionalProperties: true
+      properties:
+        granted: { type: [boolean, "null"] }
+        allowed: { type: boolean }
+        required: { type: boolean }
+        answeredAt: { type: [string, "null"], format: date-time }
+        answeredVersion: { type: [string, "null"] }
+        currentVersion: { type: string }
+        disclosure: { type: object, additionalProperties: true }
     UpdateItemRequest:
       type: object
       additionalProperties: false

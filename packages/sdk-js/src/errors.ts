@@ -30,6 +30,34 @@ export class OrbitApiError extends OrbitError {
   get isRateLimit(): boolean {
     return this.status === 429;
   }
+
+  /**
+   * The account's plan allowance is used up (`product_limit_exceeded`), as
+   * opposed to a short-lived rate limit. Waiting for `Retry-After` will not
+   * help until the allowance renews.
+   */
+  get isAllowanceExhausted(): boolean {
+    return this.code === "product_limit_exceeded";
+  }
+
+  /** The person has not allowed AI use of their content (`ai_permission_required`). */
+  get isAiPermissionRequired(): boolean {
+    return this.status === 403 && this.code === "ai_permission_required";
+  }
+
+  /** The record changed since it was read (`memory_version_conflict`, or any 409). */
+  get isVersionConflict(): boolean {
+    return this.status === 409;
+  }
+}
+
+/** The SDK refused to send a request before it left the client. Nothing was sent. */
+export class OrbitRefusedError extends OrbitError {
+  readonly reason: "fact_not_asserted" | "fact_invalid" | "ai_consent_declined" | "ai_consent_required";
+  constructor(reason: OrbitRefusedError["reason"], message: string) {
+    super(message);
+    this.reason = reason;
+  }
 }
 
 /** A request attempt that exceeded its timeout budget, including the response body. */
@@ -57,11 +85,14 @@ export async function orbitApiErrorFromResponse(response: Response, fallback: st
     body = undefined;
   }
 
-  const envelope = body as { error?: { code?: string; message?: string }; message?: string; code?: string } | undefined;
-  const rawCode = envelope?.error?.code ?? envelope?.code;
+  // Two envelopes exist: the protocol's { error: { code, message } } and the
+  // Orbb Worker's flat { error: "code", message }.
+  const envelope = body as { error?: { code?: string; message?: string } | string; message?: string; code?: string } | undefined;
+  const nested = envelope && typeof envelope.error === "object" && envelope.error !== null ? envelope.error : undefined;
+  const rawCode = nested?.code ?? (typeof envelope?.error === "string" ? envelope.error : undefined) ?? envelope?.code;
   const code = typeof rawCode === "string" ? truncate(rawCode, MAX_ERROR_BODY_CHARS) : undefined;
   const rawMessage =
-    envelope?.error?.message ??
+    nested?.message ??
     envelope?.message ??
     (text ? truncate(text, MAX_ERROR_BODY_CHARS) : undefined);
   const message = typeof rawMessage === "string" ? truncate(rawMessage, MAX_ERROR_BODY_CHARS) : undefined;

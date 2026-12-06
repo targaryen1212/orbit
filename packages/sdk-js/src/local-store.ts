@@ -135,8 +135,14 @@ export class LocalOrbitStore implements OrbitStore {
       ownerId: input.ownerId,
       content: input.content,
       source: input.source,
+      ...(input.basis !== undefined && { basis: input.basis }),
+      ...(input.kind !== undefined && { kind: input.kind }),
       confidence: input.confidence,
       status: input.status ?? "active",
+      ...(input.version !== undefined && { version: input.version }),
+      ...(input.supersedes !== undefined && { supersedes: input.supersedes }),
+      ...(input.supersededBy !== undefined && { supersededBy: input.supersededBy }),
+      ...(input.expiresAt !== undefined && { expiresAt: input.expiresAt }),
       metadata: input.metadata,
       createdAt: input.createdAt ?? now,
       updatedAt: now,
@@ -145,10 +151,15 @@ export class LocalOrbitStore implements OrbitStore {
     return fact;
   }
 
+  async getUserFact(factId: string, ownerId: string): Promise<OrbitUserFact | null> {
+    const fact = this.bucket(this.userFacts, ownerId).get(factId);
+    return fact && fact.status !== "deleted" ? fact : null;
+  }
+
   async listUserFacts(ownerId: string, options: { limit?: number } = {}): Promise<OrbitUserFact[]> {
     const limit = options.limit ?? 50;
     return [...this.bucket(this.userFacts, ownerId).values()]
-      .filter((fact) => fact.status !== "deleted")
+      .filter((fact) => fact.status !== "deleted" && fact.status !== "superseded")
       .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
       .slice(0, limit);
   }

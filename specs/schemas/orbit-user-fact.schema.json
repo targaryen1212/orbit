@@ -3,18 +3,109 @@
   "$id": "https://orbit.dev/schemas/orbit-user-fact.schema.json",
   "title": "OrbitUserFact",
   "type": "object",
-  "required": ["schemaVersion", "id", "ownerId", "content", "source", "createdAt"],
+  "required": [
+    "schemaVersion",
+    "id",
+    "ownerId",
+    "content",
+    "source",
+    "createdAt"
+  ],
   "additionalProperties": false,
   "properties": {
-    "schemaVersion": { "const": "orbit.user_fact.v0" },
-    "id": { "type": "string" },
-    "ownerId": { "type": "string" },
-    "content": { "type": "string", "minLength": 1 },
-    "source": { "type": "string", "enum": ["explicit", "conversation", "import", "inference"] },
-    "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
-    "status": { "type": "string", "enum": ["active", "archived", "deleted"] },
-    "metadata": { "type": "object", "additionalProperties": true },
-    "createdAt": { "type": "string", "format": "date-time" },
-    "updatedAt": { "type": "string", "format": "date-time" }
+    "schemaVersion": {
+      "const": "orbit.user_fact.v0"
+    },
+    "id": {
+      "type": "string"
+    },
+    "ownerId": {
+      "type": "string"
+    },
+    "content": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source": {
+      "type": "string",
+      "enum": [
+        "explicit",
+        "conversation",
+        "import",
+        "inference"
+      ]
+    },
+    "confidence": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "active",
+        "archived",
+        "deleted",
+        "superseded"
+      ]
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "createdAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "updatedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "basis": {
+      "type": "string",
+      "enum": [
+        "stated",
+        "confirmed",
+        "derived_from_saves",
+        "inferred_from_chat"
+      ],
+      "description": "Provenance. Only stated and confirmed facts are the person's own assertions."
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "fact",
+        "preference",
+        "intent",
+        "recommendation",
+        "thought",
+        "event",
+        "relationship",
+        "reference"
+      ]
+    },
+    "version": {
+      "type": "string",
+      "description": "Opaque revision for optimistic concurrency."
+    },
+    "supersedes": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "supersededBy": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "expiresAt": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    }
   }
 }

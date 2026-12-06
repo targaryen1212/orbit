@@ -1,5 +1,7 @@
 import type {
   CreateOrbitItemRequest,
+  CreateOrbitUserFactRequest,
+  OrbitAiConsent,
   OrbitEvidenceChunk,
   OrbitEvidenceSearchInput,
   OrbitExtensionAuthRevokeResult,
@@ -20,9 +22,11 @@ import { bufferResponse, validateTransportUrl } from "./transport.js";
 import {
   OrbitAbortError,
   OrbitApiError,
+  OrbitRefusedError,
   OrbitTimeoutError,
   orbitApiErrorFromResponse,
 } from "./errors.js";
+import { buildCreateFactBody, factIdempotencyKey, isAssertedUserFact, validateFactContent } from "./facts.js";
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_UPLOAD_TIMEOUT_MS = 90_000;
@@ -33,6 +37,7 @@ const DEFAULT_RETRY: Required<OrbitRetryConfig> = {
 };
 const IDEMPOTENT_METHODS = new Set(["GET", "HEAD", "PUT", "DELETE"]);
 const MAX_TRANSIENT_QR_POLL_FAILURES = 3;
+const AI_CONSENT_CACHE_MS = 5 * 60_000;
 
 export interface OrbitRetryConfig {
   /** Total attempts including the first. Defaults to 3. */
@@ -73,6 +78,15 @@ export interface OrbitClientConfig {
    * disable.
    */
   retry?: OrbitRetryConfig | false;
+  /**
+   * "check" asks the service whether the person allows AI use of their
+   * content before saving content or writing a fact, and refuses
+   * (OrbitRefusedError) if they have declined or not yet answered. "off"
+   * (the default in 0.5, so request sequences do not change) skips the
+   * preflight; the service enforces consent either way and answers a refused
+   * request with `ai_permission_required`.
+   */
+  aiConsent?: "check" | "off";
   client?: {
     version?: string;
     platform?: string;
@@ -88,6 +102,8 @@ export class OrbitClient {
   private readonly retry: Required<OrbitRetryConfig> | false;
   private readonly clientVersion?: string;
   private readonly clientPlatform?: string;
+  private readonly aiConsentMode: "check" | "off";
+  private aiAllowedUntil = 0;
   readonly bookmarks: OrbitBookmarksApi;
 
   constructor(config: OrbitClientConfig) {
@@ -102,6 +118,7 @@ export class OrbitClient {
     this.retry = config.retry === false ? false : { ...DEFAULT_RETRY, ...config.retry };
     this.clientVersion = config.client?.version;
     this.clientPlatform = config.client?.platform;
+    this.aiConsentMode = config.aiConsent ?? "off";
     this.bookmarks = createOrbitBookmarksApi({
       request: <T>(path: string, init: RequestInit) => this.request<T>(path, init),
       fetch: (input, init, timeoutMs) => {
@@ -115,6 +132,7 @@ export class OrbitClient {
         return this.fetchWithTimeout(input, init, timeoutMs);
       },
       uploadTimeoutMs: config.uploadTimeoutMs ?? DEFAULT_UPLOAD_TIMEOUT_MS,
+      beforeSave: (signal) => this.ensureAiAllowed(signal),
     });
   }
 
@@ -173,11 +191,78 @@ export class OrbitClient {
         signal: options.signal,
       });
     },
+    get: (factId: string, options: OrbitRequestOptions = {}) =>
+      this.request<OrbitUserFact>(`/user-facts/${encodeURIComponent(factId)}`, {
+        signal: options.signal,
+      }),
+    /**
+     * Record something the person is stating. The service stamps
+     * `basis: "stated"`; derived or inferred facts cannot be written through
+     * the SDK. Retries replay safely: every attempt carries one idempotency
+     * key, so pass your own `idempotencyKey` when a retry may happen after a
+     * restart. Needs the person's AI consent (remembering is an AI purpose).
+     */
+    create: async (
+      input: CreateOrbitUserFactRequest,
+      options: { idempotencyKey?: string } & OrbitRequestOptions = {},
+    ) => {
+      const body = buildCreateFactBody(input);
+      const key = factIdempotencyKey("orbit-fact", options.idempotencyKey);
+      await this.ensureAiAllowed(options.signal);
+      return this.request<OrbitUserFact>("/user-facts", {
+        method: "POST",
+        headers: { "idempotency-key": key },
+        body: JSON.stringify(body),
+        signal: options.signal,
+      });
+    },
+    /**
+     * Replace the text of a fact the person stated or confirmed. Pass the
+     * fact as it was read: its `version` becomes `expectedVersion`, so a
+     * change made elsewhere in the meantime surfaces as a 409
+     * (`error.isVersionConflict`) instead of being overwritten. Facts Orbb
+     * derived from saves or inferred cannot be corrected, only deleted.
+     */
+    correct: async (
+      fact: Pick<OrbitUserFact, "id" | "basis" | "source" | "version">,
+      content: string,
+      options: { idempotencyKey?: string } & OrbitRequestOptions = {},
+    ) => {
+      if (!isAssertedUserFact(fact)) {
+        throw new OrbitRefusedError(
+          "fact_not_asserted",
+          "Only facts the person stated or confirmed can be corrected; derived and inferred facts can only be deleted.",
+        );
+      }
+      const text = validateFactContent(content);
+      const key = factIdempotencyKey("orbit-fact-fix", options.idempotencyKey);
+      await this.ensureAiAllowed(options.signal);
+      const body: { content: string; expectedVersion?: string } = { content: text };
+      if (fact.version !== undefined) body.expectedVersion = fact.version;
+      return this.request<OrbitUserFact>(`/user-facts/${encodeURIComponent(fact.id)}`, {
+        method: "PATCH",
+        headers: { "idempotency-key": key },
+        body: JSON.stringify(body),
+        signal: options.signal,
+      });
+    },
+    /** Remove a fact, whatever its basis. Removing is always the person's right. */
     delete: (factId: string, options: OrbitRequestOptions = {}) =>
       this.request<void>(`/user-facts/${encodeURIComponent(factId)}`, {
         method: "DELETE",
         signal: options.signal,
       }),
+  };
+
+  consent = {
+    ai: {
+      /**
+       * Whether the person has allowed AI use of their content. Read-only:
+       * the SDK never grants or withdraws consent, because that choice
+       * belongs to the person in the service's own settings.
+       */
+      get: (options: OrbitRequestOptions = {}) => this.fetchAiConsent(options.signal),
+    },
   };
 
   auth = {
@@ -226,6 +311,41 @@ export class OrbitClient {
       ) => this.waitForQrAuthorization(session, options),
     },
   };
+
+  private async fetchAiConsent(signal?: AbortSignal): Promise<OrbitAiConsent> {
+    const body = await this.request<OrbitAiConsent | { data: OrbitAiConsent }>("/consent/ai", { signal });
+    // The Orbb Worker wraps responses as { data }; the protocol does not.
+    return body && typeof body === "object" && "data" in body ? body.data : body;
+  }
+
+  /**
+   * Courtesy preflight before an operation the service will analyse with AI
+   * (saving content, remembering a fact). The service enforces consent on its
+   * own; this stops the SDK from uploading content it already knows will be
+   * held or refused. A service without a consent route, or a token that may
+   * not read it, is treated as "no client-side objection": the service stays
+   * the authority. Only a positive answer is cached, for a few minutes.
+   */
+  private async ensureAiAllowed(signal?: AbortSignal): Promise<void> {
+    if (this.aiConsentMode === "off") return;
+    if (this.aiAllowedUntil > Date.now()) return;
+    let consent: OrbitAiConsent;
+    try {
+      consent = await this.fetchAiConsent(signal);
+    } catch (error) {
+      if (error instanceof OrbitApiError && [401, 403, 404, 405].includes(error.status)) return;
+      throw error;
+    }
+    if (consent?.allowed === false) {
+      throw new OrbitRefusedError(
+        consent.granted === false ? "ai_consent_declined" : "ai_consent_required",
+        consent.granted === false
+          ? "The person has declined AI use of their content, so this was not sent."
+          : "The person has not yet answered the AI consent question, so this was not sent.",
+      );
+    }
+    this.aiAllowedUntil = Date.now() + AI_CONSENT_CACHE_MS;
+  }
 
   private async *iterateItems(
     options: { pageSize?: number } & OrbitRequestOptions

@@ -29,11 +29,14 @@ export function createOrbitBookmarksApi(config: {
   request: JsonRequest;
   fetch: TimedFetch;
   uploadTimeoutMs?: number;
+  /** Runs before any content leaves the client (consent preflight). */
+  beforeSave?: (signal?: AbortSignal) => Promise<void>;
 }): OrbitBookmarksApi {
   return new OrbitBookmarksClient(
     config.request,
     config.fetch,
     config.uploadTimeoutMs ?? DEFAULT_UPLOAD_TIMEOUT_MS,
+    config.beforeSave,
   );
 }
 
@@ -44,9 +47,11 @@ class OrbitBookmarksClient implements OrbitBookmarksApi {
     private readonly request: JsonRequest,
     private readonly fetch: TimedFetch,
     private readonly uploadTimeoutMs: number,
+    private readonly beforeSave?: (signal?: AbortSignal) => Promise<void>,
   ) {}
 
   async createItem(item: CreateOrbitItemRequest, options: OrbitBookmarkCreateOptions = {}): Promise<OrbitBookmarkSaveResult> {
+    await this.beforeSave?.(options.signal);
     const operationKey = options.idempotencyKey?.trim() || await this.operationKey(item);
     const media = localMedia(item);
     const primaryMediaId = media ? await this.uploadMedia(media, operationKey, options.signal) : undefined;

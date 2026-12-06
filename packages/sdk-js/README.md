@@ -198,6 +198,71 @@ Do not parse the proxy body as `CreateOrbitItemRequest` and call
 `bookmarks.createItem()` again on the server. That would translate the request
 twice and can make fields such as `source` appear to be missing.
 
+## User facts (memories)
+
+Facts are things the service holds about the person. Each has a `basis`:
+`stated` and `confirmed` are the person's own words; `derived_from_saves` and
+`inferred_from_chat` are guesses and must not be shown or written as if the
+person said them. Facts also carry `kind`, a `version`, optional `expiresAt`,
+and `supersedes` / `supersededBy` when a correction replaced them.
+
+```ts
+const { facts } = await client.userFacts.list({ limit: 50 });
+const said = facts.filter(isAssertedUserFact);
+
+// Record something the person is stating. The service stamps basis "stated".
+const fact = await client.userFacts.create(
+  { content: "I moved to Pune in March.", kind: "fact" },
+  { idempotencyKey: "memo-2026-12-07-a" }, // optional; reuse it when retrying after a restart
+);
+
+// Correct a stated or confirmed fact. The fact's version is sent as
+// expectedVersion, so a change made elsewhere surfaces as a 409.
+try {
+  await client.userFacts.correct(fact, "I moved to Mumbai in March.");
+} catch (error) {
+  if (error instanceof OrbitApiError && error.isVersionConflict) {
+    // read the fact again and ask the person
+  }
+}
+
+await client.userFacts.delete(fact.id); // any basis
+```
+
+The SDK writes only what the person states. `create` refuses requests that
+carry `basis`, `source`, `confidence` or `status`, and `correct` refuses facts
+that were derived or inferred (they can only be deleted). Both throw
+`OrbitRefusedError` before anything is sent. Writes carry an idempotency key
+(generated, or yours) that every retry reuses, and they use the same HTTPS,
+no-redirect, no-cookie and response-size rules as every other call.
+
+Orbb's own API has no synchronous "create a stated fact" route yet, so `create`
+targets Orbit-compatible services and `LocalOrbitStore`; see
+`docs/orbb-adapter-plan.md`.
+
+## AI consent and allowances
+
+```ts
+const consent = await client.consent.ai.get(); // { granted, allowed, required, ... }
+
+const client = new OrbitClient({ baseUrl, aiConsent: "check" });
+```
+
+With `aiConsent: "check"`, `bookmarks.createItem` and `userFacts.create` /
+`correct` first ask the service whether the person allows AI use of their
+content, and throw `OrbitRefusedError` (`ai_consent_declined` or
+`ai_consent_required`) without sending anything when they do not. A positive
+answer is cached for five minutes. A service with no consent route is not
+blocked. The default is `"off"` so request sequences stay as in 0.4; the
+service enforces consent either way and answers `ai_permission_required`
+(`error.isAiPermissionRequired`). The SDK cannot grant consent.
+
+`error.isAllowanceExhausted` (`product_limit_exceeded`) means the plan's AI
+allowance is used up. Retrying will not help until it renews.
+
+Items may now carry `statusReason` (for example `ai_allowance_exhausted` on a
+`degraded` save) and `poster`, and `summary` is at most 1,200 characters.
+
 ## QR sign-in
 
 Creating and polling a QR session does not require an API key. Display

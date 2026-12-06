@@ -9,8 +9,11 @@ export {
   OrbitAbortError,
   OrbitApiError,
   OrbitError,
+  OrbitRefusedError,
   OrbitTimeoutError,
 } from "./errors.js";
+export { isAssertedUserFact } from "./facts.js";
+export { ORBIT_ASSERTED_FACT_BASES, ORBIT_FACT_MAX_CHARS, ORBIT_SUMMARY_MAX_CHARS } from "./types.js";
 export {
   LocalOrbitStore,
   buildEvidenceChunks,
@@ -20,6 +23,7 @@ export type {
   CreateOrbitItemInput,
   CreateOrbitItemRequest,
   CreateOrbitQrAuthSessionInput,
+  CreateOrbitUserFactRequest,
   OrbitBookmarkSaveResult,
   OrbitEntitySet,
   OrbitEvidenceChunk,
@@ -28,6 +32,11 @@ export type {
   OrbitExtensionAuthRevokeResult,
   OrbitGeoPoint,
   OrbitAddress,
+  OrbitAiConsent,
+  OrbitFactBasis,
+  OrbitFactKind,
+  OrbitItemPoster,
+  OrbitItemStatusReason,
   OrbitId,
   OrbitItem,
   OrbitItemContent,

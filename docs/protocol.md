@@ -67,6 +67,9 @@ Errors use a JSON envelope with a machine-readable code:
 { "error": { "code": "not_found", "message": "Item not found." } }
 ```
 
+The Orbb Worker uses a flat form, `{ "error": "not_found", "message": "..." }`.
+Clients accept both.
+
 Write routes accept an `idempotency-key` header. A service must treat a
 repeated key as a replay of the original operation, not a new one, so clients
 can retry timeouts and 5xx responses safely. The reference SDK retries
@@ -99,3 +102,64 @@ the saved item, not necessarily the user's capture location.
 
 The standalone schema is `specs/schemas/orbit-resource.schema.json`. Saved
 items and evidence records both reference it.
+
+## User facts and provenance
+
+A user fact is something the service holds about the person. Every fact has a
+`basis` that says where it came from:
+
+| `basis` | Meaning | Person's own words? |
+| --- | --- | --- |
+| `stated` | The person said it. | yes |
+| `confirmed` | The service asked and the person agreed. | yes |
+| `derived_from_saves` | Counted from what they saved. A behavioural signal. | no |
+| `inferred_from_chat` | Older, unverified inference from conversation. | no |
+
+Rules for services and clients:
+
+- Saves are signals. Do not describe a person's feelings or preferences from
+  `derived_from_saves` or `inferred_from_chat` facts as if they said them.
+- Clients write only facts the person is stating. `POST /user-facts` accepts
+  `content` (1 to 1,000 characters), and optionally `kind`, `expiresAt`,
+  `supersedes` and `metadata`. The service sets `basis: "stated"`, `ownerId`
+  and timestamps. A request that carries `basis`, `source`, `confidence` or
+  `status` is invalid.
+- `PATCH /user-facts/{id}` replaces the text of a `stated` or `confirmed` fact
+  and sends `expectedVersion`. The service answers 409 if the version moved and
+  must not change `basis` to anything but `stated`/`confirmed`. Derived and
+  inferred facts cannot be corrected, only removed.
+- `DELETE /user-facts/{id}` works for every basis. Removal is the person's
+  right and must also remove anything the service derived from the fact.
+- A correction supersedes rather than overwrites when the service keeps
+  history: the old fact gets `status: "superseded"` and `supersededBy`, the new
+  one gets `supersedes`. Superseded and expired facts are not listed as
+  current.
+- `POST` and `PATCH` honour `idempotency-key` (8 to 120 characters of
+  `A-Za-z0-9:_.-`). A repeated key replays the first result.
+
+## AI consent
+
+`GET /consent/ai` returns `{ granted, allowed, required, ... }`. `granted` is
+`true`, `false`, or `null` (not answered). A service must not send saved
+content to AI services when `allowed` is false: it either refuses with 403
+`ai_permission_required` or holds the work until the person grants consent.
+Reading, listing, editing and keyword search keep working.
+
+Consent is the person's choice. The protocol has no client call to grant it.
+The reference SDK offers `consent.ai.get()` and an opt-in preflight
+(`aiConsent: "check"`) that stops the client from uploading content or writing
+a fact when the person has declined or not answered.
+
+## Item status reasons, posters and summaries
+
+`status: "degraded"` means the save is kept but not fully analysed.
+`statusReason` says why when the service knows (`ai_allowance_exhausted`,
+`provider_monthly_limit`, `ai_consent_declined`; unknown values are possible).
+`poster` is an optional image for an item that has a picture but no analysed
+content. `summary` is at most 1,200 characters.
+
+## Allowance errors
+
+429 `product_limit_exceeded` means the plan's allowance is used up. It differs
+from `rate_limited`: waiting a second does not help, so clients should stop and
+show the allowance state rather than retry in a loop.

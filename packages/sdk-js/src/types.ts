@@ -15,6 +15,28 @@ export type OrbitSourceType =
 export type OrbitPrivacyScope = "private" | "shared" | "public";
 export type OrbitItemStatus = "pending" | "processing" | "completed" | "degraded" | "failed";
 
+/**
+ * Why an item is `degraded` or `failed`. Open set: services may add reasons,
+ * so compare against the known values and treat anything else as unknown.
+ * `ai_allowance_exhausted` means the account's AI allowance ran out before
+ * the item was analysed; the save itself is kept and can be reprocessed.
+ */
+export type OrbitItemStatusReason =
+  | "ai_allowance_exhausted"
+  | "provider_monthly_limit"
+  | "ai_consent_declined"
+  | (string & {});
+
+/** A poster image for an item that has a picture but no analysed content. */
+export interface OrbitItemPoster {
+  url: string;
+  width?: number;
+  height?: number;
+}
+
+/** Longest `summary` a service returns (the Orbb search document keeps up to 1,200 characters). */
+export const ORBIT_SUMMARY_MAX_CHARS = 1200;
+
 export interface OrbitSource {
   type: OrbitSourceType;
   url?: string;
@@ -84,6 +106,10 @@ export interface OrbitItem {
     redaction?: string[];
   };
   status?: OrbitItemStatus;
+  /** Present when `status` is `degraded` or `failed` and the service knows why. */
+  statusReason?: OrbitItemStatusReason | null;
+  /** Poster shown when the item has a picture but no analysed content. */
+  poster?: OrbitItemPoster | null;
   metadata?: Record<string, unknown>;
   createdAt: OrbitTimestamp;
   updatedAt?: OrbitTimestamp;
@@ -138,17 +164,87 @@ export interface OrbitRelation {
   metadata?: Record<string, unknown>;
 }
 
+/**
+ * Where a fact about the person comes from. Only `stated` and `confirmed`
+ * facts are the person's own assertions; the others are Orbb's guesses and
+ * must never be presented or written as if the person said them.
+ *
+ * - `stated`: the person said it (in chat or in a note).
+ * - `confirmed`: Orbb asked and the person agreed.
+ * - `derived_from_saves`: counted from what they saved. A behavioural signal,
+ *   not a statement of taste.
+ * - `inferred_from_chat`: older, unverified inference from conversation.
+ */
+export type OrbitFactBasis = "stated" | "confirmed" | "derived_from_saves" | "inferred_from_chat";
+
+/** Bases the person asserted. Only facts with these bases may be corrected through the SDK. */
+export const ORBIT_ASSERTED_FACT_BASES: readonly OrbitFactBasis[] = ["stated", "confirmed"];
+
+export type OrbitFactKind =
+  | "fact"
+  | "preference"
+  | "intent"
+  | "recommendation"
+  | "thought"
+  | "event"
+  | "relationship"
+  | "reference";
+
+/** Longest fact text the SDK sends. A service may enforce a shorter limit. */
+export const ORBIT_FACT_MAX_CHARS = 1000;
+
 export interface OrbitUserFact {
   schemaVersion: "orbit.user_fact.v0";
   id: OrbitId;
   ownerId: OrbitId;
   content: string;
+  /** Legacy provenance. Prefer `basis`. */
   source: "explicit" | "conversation" | "import" | "inference";
+  /** Provenance in the Orbb memory model. Absent on stores that predate it. */
+  basis?: OrbitFactBasis;
+  kind?: OrbitFactKind;
   confidence?: number;
-  status?: "active" | "archived" | "deleted";
+  /** `superseded` facts are kept as history and are not current. */
+  status?: "active" | "archived" | "deleted" | "superseded";
+  /** Opaque revision for optimistic concurrency; sent back as `expectedVersion` when correcting. */
+  version?: string;
+  /** The earlier fact this one replaces, when it was a correction. */
+  supersedes?: OrbitId | null;
+  /** The later fact that replaced this one. */
+  supersededBy?: OrbitId | null;
+  /** When the fact stops being current (for example a plan for next week). */
+  expiresAt?: OrbitTimestamp | null;
   createdAt: OrbitTimestamp;
   updatedAt?: OrbitTimestamp;
   metadata?: Record<string, unknown>;
+}
+
+/**
+ * A fact the person is stating. There is deliberately no `basis`, `source`,
+ * `confidence` or `status` here: the service stamps `basis: "stated"`, and
+ * the client refuses requests that try to set provenance.
+ */
+export interface CreateOrbitUserFactRequest {
+  content: string;
+  kind?: OrbitFactKind;
+  expiresAt?: OrbitTimestamp;
+  /** A stated fact this one replaces (a change of mind). */
+  supersedes?: OrbitId;
+  metadata?: Record<string, unknown>;
+}
+
+/** What the service says about AI use of the person's content (`GET /consent/ai`). */
+export interface OrbitAiConsent {
+  /** `true` allowed, `false` declined, `null` not answered yet. */
+  granted: boolean | null;
+  /** The service may send content to AI services right now. */
+  allowed: boolean;
+  /** The person has not answered and has to before AI runs. */
+  required: boolean;
+  answeredAt?: OrbitTimestamp | null;
+  answeredVersion?: string | null;
+  currentVersion?: string;
+  disclosure?: Record<string, unknown>;
 }
 
 export interface CreateOrbitItemInput {
@@ -306,6 +402,7 @@ export interface OrbitStore {
   putEvidenceChunks(chunks: OrbitEvidenceChunk[]): Promise<OrbitEvidenceChunk[]>;
   searchEvidence(input: OrbitEvidenceSearchInput): Promise<Array<OrbitSearchHit<OrbitEvidenceChunk>>>;
   upsertUserFact(input: Omit<OrbitUserFact, "schemaVersion" | "id" | "createdAt"> & { id?: OrbitId; createdAt?: OrbitTimestamp }): Promise<OrbitUserFact>;
+  getUserFact?(factId: OrbitId, ownerId: OrbitId): Promise<OrbitUserFact | null>;
   listUserFacts(ownerId: OrbitId, options?: { limit?: number }): Promise<OrbitUserFact[]>;
   deleteUserFact(factId: OrbitId, ownerId: OrbitId): Promise<boolean>;
 }
